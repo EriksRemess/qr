@@ -49,13 +49,19 @@ pub(crate) fn render_png_with_caption(
         .ok_or(RenderError::InvalidSize(size as u32))?;
     let mut filtered = vec![0_u8; scanline_bytes];
     let logo = logo.map(|logo| LogoPlacement::new(logo, style, size, total_modules));
-    let background = Pixel::from_color(style.background);
-    let foreground = Pixel::from_color(style.foreground).over(background);
+    let ink = Pixel::from_color(style.foreground);
+    // Keep hidden RGB the same as the ink so straight-RGBA resizing cannot mix in a matte.
+    let background = if style.background.alpha == 0 {
+        Pixel { alpha: 0, ..ink }
+    } else {
+        Pixel::from_color(style.background)
+    };
+    let foreground = ink.over(background);
     let mut rounded = (style.module_style == ModuleStyle::Rounded).then(|| {
         let raster =
             RoundedGeometry::new(symbol, style.margin as usize, size).raster(size, total_modules);
         let colors: [Pixel; 256] = std::array::from_fn(|coverage| {
-            let mut source = Pixel::from_color(style.foreground);
+            let mut source = ink;
             source.alpha = ((u16::from(source.alpha) * coverage as u16 + 127) / 255) as u8;
             source.over(background)
         });
@@ -142,9 +148,9 @@ pub(crate) fn render_png_with_caption(
             row[0] = 1;
             let mut left = [0; 4];
             for (sample, alpha) in row[1..].as_chunks_mut::<4>().0.iter_mut().zip(alphas) {
-                let mut ink = Pixel::from_color(style.foreground);
-                ink.alpha = ((u16::from(ink.alpha) * u16::from(*alpha) + 127) / 255) as u8;
-                ink.over(background).write_sub(sample, &mut left);
+                let mut source = ink;
+                source.alpha = ((u16::from(ink.alpha) * u16::from(*alpha) + 127) / 255) as u8;
+                source.over(background).write_sub(sample, &mut left);
             }
         }
     }

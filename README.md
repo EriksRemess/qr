@@ -62,7 +62,9 @@ throw errors.
 
 Output options accept `captionLines` for up to two lines of 256 characters each.
 Captions add space below the square QR symbol. Both formats use the bundled
-M PLUS 1p Regular glyphs and require no installed fonts. For example,
+M PLUS 1p Bold glyphs and require no installed fonts. The gap below the last QR
+modules matches the space below the caption, including the symbol’s quiet zone
+in the upper gap. For example,
 `qr.png(url, { size: 1024, captionLines: ["Lunch menu", "example.org/menu"] })`.
 The font covers Latin and Japanese text. See [its license](./fonts/OFL.txt).
 

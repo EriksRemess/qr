@@ -240,6 +240,21 @@ test("rounded finder rings and module edges retain their centers and alpha", () 
   assert.match(renderer.svg("a"), /A1\.5 1\.5/u);
 });
 
+test("transparent PNG modules and captions keep their ink color at resampled edges", () => {
+  const foreground = "#861623";
+  for (const moduleStyle of ["square", "rounded"]) {
+    const qr = new QrRenderer({ foreground, background: "#ffffff00", moduleStyle });
+    const { data, width, height } = decodeRgbaPng(qr.png("menu", { size: 128, captionLines: ["example.org/menu"] }));
+    for (const [start, end] of [[0, width * width * 4], [width * width * 4, width * height * 4]]) {
+      const pixels = data.subarray(start, end);
+      // A viewer that filters channels independently must only interpolate coverage.
+      assert.ok(pixels.every((value, i) => i % 4 === 3 || value === [134, 22, 35][i % 4]));
+      assert.ok(pixels.some((value, i) => i % 4 === 3 && value === 0));
+      assert.ok(pixels.some((value, i) => i % 4 === 3 && value > 0));
+    }
+  }
+});
+
 test("non-ASCII and malformed colors throw instead of aborting Node", () => {
   for (const value of ["#💥aa", "💥", "#ééé", "#１２", "#12345", "#12 456", "#zzzzzz", ""]) {
     for (const option of ["foreground", "background", "logoBackground", "svgLogoOutlineColor"]) {
@@ -951,7 +966,7 @@ test("caption lines preserve the symbol and render visible text on transparent p
   const plain = decodeRgbaPng(renderer.png(text, { size: opts.size }));
   const png = decodeRgbaPng(renderer.png(text, opts));
   assert.equal(png.width, plain.width);
-  assert.equal(png.height, 295);
+  assert.ok(png.height > plain.height);
   assert.deepEqual(png.data.subarray(0, plain.data.length), plain.data);
   for (const row of [256, 274]) {
     const part = png.data.subarray(row * 256 * 4, (row + 16) * 256 * 4);
@@ -959,7 +974,7 @@ test("caption lines preserve the symbol and render visible text on transparent p
     assert.equal(part[3], 0);
   }
   const svg = renderer.svg(text, opts);
-  assert.match(svg, /width="256" height="295"/u);
+  assert.match(svg, new RegExp(`width="256" height="${png.height}"`, "u"));
   assert.match(svg, /Rīga &lt;日本&gt; &amp;/u);
   assert.ok(!svg.includes("<text"));
   if (hasSvgRasterizer) {
@@ -967,6 +982,29 @@ test("caption lines preserve the symbol and render visible text on transparent p
     assert.equal(raster.height, png.height);
     const footer = raster.data.subarray(plain.data.length);
     assert.ok(footer.some((value, i) => i % 4 === 3 && value > 128));
+  }
+});
+
+test("the visible caption has equal space above and below, including the QR quiet zone", () => {
+  for (const [size, margin, moduleStyle, captionLines] of [
+    [512, 1, "rounded", ["ej.uz/dtaou"]],
+    [257, 0, "square", ["example.org/gyp"]],
+    [256, 4, "square", ["Rīga 日本", "example.org/menu"]],
+  ]) {
+    const qr = new QrRenderer({ background: "#00000000", errorCorrection: "high", margin, moduleStyle });
+    const text = "https://ej.uz/dtaou";
+    const opts = { size, captionLines };
+    const images = [decodeRgbaPng(qr.png(text, opts))];
+    if (hasSvgRasterizer) images.push(rasterizeSvg(qr.svg(text, opts)));
+    for (const { data, width, height } of images) {
+      const rows = Array.from({ length: height }, (_, y) => y).filter(y =>
+        data.subarray(y * width * 4, (y + 1) * width * 4).some((value, i) => i % 4 === 3 && value >= 16));
+      const symbolBottom = rows.findLast(y => y < size);
+      const textTop = rows.find(y => y >= size);
+      const above = textTop - symbolBottom - 1;
+      const below = height - rows.at(-1) - 1;
+      assert.ok(Math.abs(above - below) <= 1, `${size}px, margin ${margin}: ${above}px above, ${below}px below`);
+    }
   }
 });
 
@@ -997,11 +1035,13 @@ test("a PNG logo palette remaps embedded pixels independently of the symbol colo
 test("a captioned SVG keeps a continuous background at fractional display sizes", { skip: !hasSvgRasterizer }, () => {
   const qr = new QrRenderer({ background: "#00000080", foreground: "#393543" });
   const svg = qr.svg("https://ej.uz/oanh", { size: 512, captionLines: ["ej.uz/oanh"] });
+  const height = Number(svg.match(/^<svg[^>]* height="(\d+)"/u)[1]);
   const { data, width } = rasterizeSvg(`<svg xmlns="http://www.w3.org/2000/svg" width="662" height="715"
-    viewBox="0 0 512 554" preserveAspectRatio="none">${svg}</svg>`);
-  const seam = 512 * 715 / 554;
+    viewBox="0 0 512 ${height}" preserveAspectRatio="none">${svg}</svg>`);
+  const seam = 512 * 715 / height;
   for (let y = Math.floor(seam) - 1; y <= Math.ceil(seam) + 1; y++) {
-    for (let x = 1; x < width - 1; x++) {
+    // Sample uncovered paper on either side of the centered lettering.
+    for (const x of [1, Math.floor(width / 4), Math.floor(3 * width / 4), width - 2]) {
       assert.equal(data[(y * width + x) * 4 + 3], 128);
     }
   }

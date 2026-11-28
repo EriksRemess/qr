@@ -4,7 +4,7 @@ use std::fmt::Write;
 use std::sync::LazyLock;
 
 static FONT: LazyLock<FontRef<'static>> = LazyLock::new(|| {
-    FontRef::try_from_slice(include_bytes!("../../fonts/MPLUS1p-Regular.ttf"))
+    FontRef::try_from_slice(include_bytes!("../../fonts/MPLUS1p-Bold.ttf"))
         .expect("bundled caption font")
 });
 
@@ -14,11 +14,14 @@ pub(crate) struct Caption {
 }
 
 impl Caption {
-    pub(crate) fn layout(size: u32, lines: &[String]) -> Self {
+    pub(crate) fn layout(size: u32, lines: &[String], symbol_modules: usize, margin: u32) -> Self {
         let unit = size as f32 / 512.0;
         let mut glyphs = Vec::new();
+        let mut ink_top = f32::INFINITY;
+        let mut ink_bottom = f32::NEG_INFINITY;
         for (row, line) in lines.iter().enumerate() {
             let mut font = FONT.as_scaled(PxScale::from(30.0 * unit));
+            let baseline = 36.0 * row as f32 * unit;
             let start = glyphs.len();
             let mut width = 0.0;
             let mut previous = None;
@@ -27,10 +30,12 @@ impl Caption {
                 if let Some(last) = previous {
                     width += font.kern(last, id);
                 }
-                glyphs.push(id.with_scale_and_position(
-                    font.scale(),
-                    point(width, (28.0 + 36.0 * row as f32) * unit),
-                ));
+                glyphs.push(id.with_scale_and_position(font.scale(), point(width, baseline)));
+                if let Some(outline) = FONT.outline(id) {
+                    ink_top = ink_top.min(baseline - outline.bounds.min.y * font.v_scale_factor());
+                    ink_bottom =
+                        ink_bottom.max(baseline - outline.bounds.max.y * font.v_scale_factor());
+                }
                 width += font.h_advance(id);
                 previous = Some(id);
             }
@@ -41,9 +46,21 @@ impl Caption {
                 glyph.position.x = (size as f32 - width * fit) / 2.0 + glyph.position.x * fit;
             }
         }
+        let mut height = ((6 + 36 * lines.len()) as f32 * unit).round();
+        if ink_top.is_finite() {
+            // The bottom quiet zone of the square already contributes to the gap above the ink.
+            let quiet_zone =
+                size as f32 * margin as f32 / (symbol_modules + 2 * margin as usize) as f32;
+            let ink_height = ink_bottom - ink_top;
+            height = height.max((ink_height + quiet_zone).ceil());
+            let offset = (height - quiet_zone - ink_height) / 2.0 - ink_top;
+            for glyph in &mut glyphs {
+                glyph.position.y += offset;
+            }
+        }
         Self {
             glyphs,
-            height: ((6 + 36 * lines.len()) as f32 * unit).round() as usize,
+            height: height as usize,
         }
     }
 

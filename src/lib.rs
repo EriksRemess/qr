@@ -199,13 +199,16 @@ impl QrRenderer {
         let mut symbol_style = self.style.clone();
         symbol_style.background.alpha = 0;
         let svg = render_svg(&symbol, &symbol_style, size, self.svg_logo.as_ref());
-        Ok(render::caption::Caption::layout(size, &lines).wrap_svg(
-            &svg,
-            size,
-            self.style.foreground,
-            self.style.background,
-            &lines,
-        ))
+        Ok(
+            render::caption::Caption::layout(size, &lines, symbol.size, self.style.margin)
+                .wrap_svg(
+                    &svg,
+                    size,
+                    self.style.foreground,
+                    self.style.background,
+                    &lines,
+                ),
+        )
     }
 
     /// Encode, rasterize, and compress synchronously into a Node.js Buffer.
@@ -213,7 +216,9 @@ impl QrRenderer {
     pub fn png(&self, text: String, options: Option<OutputOptions>) -> napi::Result<Buffer> {
         let (size, lines) = output_options(options)?;
         let symbol = encode_text(&text, self.style.error_correction).map_err(napi_error)?;
-        let caption = (!lines.is_empty()).then(|| render::caption::Caption::layout(size, &lines));
+        let caption = (!lines.is_empty()).then(|| {
+            render::caption::Caption::layout(size, &lines, symbol.size, self.style.margin)
+        });
         render_png_with_caption(
             &symbol,
             &self.style,
