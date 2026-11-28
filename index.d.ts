@@ -1,8 +1,12 @@
 export type ErrorCorrection = "low" | "medium" | "quartile" | "high";
+export type ModuleStyle = "square" | "rounded" | "rounded-squares" | "dots" | "horizontal-bars" | "vertical-bars" | "rounded-blocks";
+export type FinderStyle = "square" | "soft" | "rounded";
 
 export interface RendererOptions {
-  /** Square modules (default), or connected rounded shapes with rounded finder rings. */
-  moduleStyle?: "square" | "rounded";
+  /** Shape of the QR modules. Defaults to square. */
+  moduleStyle?: ModuleStyle;
+  /** Shape of the three corner markers. Defaults to soft for rounded modules and square otherwise. */
+  finderStyle?: FinderStyle;
   /** Background color as #RGB, #RGBA, #RRGGBB, or #RRGGBBAA. */
   background?: string;
   /** Hex foreground color, composited over background using source-over alpha. */

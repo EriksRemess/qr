@@ -10,7 +10,7 @@
 | `src/render/mod.rs` | Colors, dimensions, and shared logo layout |
 | `src/render/svg.rs` | SVG output |
 | `src/render/png.rs` | Rasterization, compositing, and PNG output |
-| `src/render/rounded.rs` | Shared rounded contours and scanline coverage |
+| `src/render/rounded.rs` | Module and finder contours and scanline coverage |
 | `src/assets.rs` | PNG logo decoding |
 | `src/assets/svg.rs` | SVG logo preparation |
 
@@ -33,16 +33,22 @@ and dark/light balance. The lowest-penalty mask is applied to the final symbol.
 
 ## Rendering
 
-SVG output combines adjacent dark modules into horizontal path runs.
+Classic square SVG output combines adjacent dark modules into horizontal path runs.
 Dimensions and colors are validated; payload text is not inserted into markup.
 
-The optional rounded style traces connected module boundaries and rounds both
-outer corners and holes with circular arcs. Diagonal-only contacts stay separate.
-The three finder patterns use larger rounded rings with straight boundaries
-aligned to output pixels to preserve scanner module-size estimates. SVG fills
-these contours with the even-odd rule; PNG rasterizes them with antialiased
-scanline coverage, sharing circular evaluations and solid-span work. The
-encoded module matrix and logo layout are unchanged.
+The connected styles trace module boundaries. `rounded` softens outer and
+inner corners, while `rounded-blocks` rounds only the outer corners.
+Diagonal-only contacts stay separate. Dots and rounded squares each occupy
+one cell. Bars span a run of dark cells along one axis. These four separated
+styles keep the 5×5 alignment markers solid so scanners can locate them.
+
+`finderStyle` selects the ring and center together for all three corner markers.
+When pixel rounding would misstate the grid size, the renderer distributes the
+rounded widths between opposite finders to preserve the average module pitch.
+SVGs with fewer than two pixels per module keep their exact vector geometry so
+enlargement preserves the finder positions. SVG fills styled contours with the
+even-odd rule. PNG rasterizes curved contours with antialiased scanline coverage
+and draws square data modules as integer pixel runs.
 
 PNG output is non-interlaced, 8-bit RGBA with IHDR, IDAT, and IEND chunks.
 The renderer writes Sub-filtered differences at color transitions. Repeated

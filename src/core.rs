@@ -270,17 +270,7 @@ impl Matrix {
         self.draw_finder(self.size - 4, 3);
         self.draw_finder(3, self.size - 4);
 
-        let positions = alignment_positions(version);
-        let last = positions.len().saturating_sub(1);
-        for (x_index, &x) in positions.iter().enumerate() {
-            for (y_index, &y) in positions.iter().enumerate() {
-                let finder_corner = (x_index == 0 && (y_index == 0 || y_index == last))
-                    || (x_index == last && y_index == 0);
-                if !finder_corner {
-                    self.draw_alignment(x, y);
-                }
-            }
-        }
+        for_each_alignment(version, |x, y| self.draw_alignment(x, y));
 
         self.draw_format(level, 0);
         self.draw_version(version);
@@ -481,6 +471,20 @@ fn build_symbol(codewords: &[u8], version: u8, level: EcLevel) -> Symbol {
         modules: matrix.modules,
         version,
         mask: best_mask,
+    }
+}
+
+pub(crate) fn for_each_alignment(version: u8, mut draw: impl FnMut(usize, usize)) {
+    let positions = alignment_positions(version);
+    let last = positions.len().saturating_sub(1);
+    for (x_index, &x) in positions.iter().enumerate() {
+        for (y_index, &y) in positions.iter().enumerate() {
+            let finder_corner = (x_index == 0 && (y_index == 0 || y_index == last))
+                || (x_index == last && y_index == 0);
+            if !finder_corner {
+                draw(x, y);
+            }
+        }
     }
 }
 

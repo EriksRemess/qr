@@ -1,7 +1,8 @@
-//! Shared connected contours for rounded SVG and PNG output. Each dark region
+//! Shared module and finder contours for styled SVG and PNG output. Each dark region
 //! is painted once, including its holes, so translucent modules have no seams.
 
-use crate::core::Symbol;
+use super::{FinderStyle, ModuleStyle, Style};
+use crate::core::{Symbol, for_each_alignment};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -30,128 +31,14 @@ struct Contour {
     segments: Vec<Segment>,
 }
 
-pub(super) struct RoundedGeometry {
+pub(super) struct ModuleGeometry {
     contours: Vec<Contour>,
 }
 
-impl RoundedGeometry {
-    pub fn new(symbol: &Symbol, margin: usize, output_size: usize) -> Self {
-        let size = symbol.size;
-        let stride = size + 1;
-        // Directions E/S/W/N. Exposed module edges run with dark on the right.
-        let mut edges = vec![0_u8; stride * stride];
-        let dark = |x: isize, y: isize| {
-            x >= 0
-                && y >= 0
-                && x < size as isize
-                && y < size as isize
-                && !finder_cell(x as usize, y as usize, size)
-                && symbol.module(x as usize, y as usize)
-        };
-        for y in 0..size {
-            for x in 0..size {
-                if !dark(x as isize, y as isize) {
-                    continue;
-                }
-                if !dark(x as isize, y as isize - 1) {
-                    edges[y * stride + x] |= 1;
-                }
-                if !dark(x as isize + 1, y as isize) {
-                    edges[y * stride + x + 1] |= 2;
-                }
-                if !dark(x as isize, y as isize + 1) {
-                    edges[(y + 1) * stride + x + 1] |= 4;
-                }
-                if !dark(x as isize - 1, y as isize) {
-                    edges[(y + 1) * stride + x] |= 8;
-                }
-            }
-        }
-        let mut contours = Vec::new();
-        for start in 0..edges.len() {
-            while edges[start] != 0 {
-                let initial = edges[start].trailing_zeros() as usize;
-                let mut direction = initial;
-                let mut vertex = start;
-                let mut vertices = Vec::new();
-                loop {
-                    vertices.push(Point {
-                        x: (vertex % stride + margin) as f64,
-                        y: (vertex / stride + margin) as f64,
-                    });
-                    edges[vertex] &= !(1 << direction);
-                    vertex = match direction {
-                        0 => vertex + 1,
-                        1 => vertex + stride,
-                        2 => vertex - 1,
-                        _ => vertex - stride,
-                    };
-                    // A right turn separates cells touching only diagonally.
-                    let available = edges[vertex] | if vertex == start { 1 << initial } else { 0 };
-                    let next = [
-                        (direction + 1) % 4,
-                        direction,
-                        (direction + 3) % 4,
-                        (direction + 2) % 4,
-                    ]
-                    .into_iter()
-                    .find(|next| available & (1 << next) != 0);
-                    if vertex == start && next == Some(initial) {
-                        break;
-                    }
-                    direction = next.expect("closed module boundary");
-                }
-                let corners = (0..vertices.len())
-                    .filter_map(|i| {
-                        let before = vertices[(i + vertices.len() - 1) % vertices.len()];
-                        let point = vertices[i];
-                        let after = vertices[(i + 1) % vertices.len()];
-                        ((point.x - before.x) * (after.y - point.y)
-                            != (point.y - before.y) * (after.x - point.x))
-                            .then_some(point)
-                    })
-                    .collect::<Vec<_>>();
-                contours.push(rounded_contour(&corners, MODULE_RADIUS));
-            }
-        }
-        // Keep finder transitions crisp on their horizontal/vertical axes.
-        // Fractional straight boundaries can change a scanner's module-size
-        // estimate after antialiasing. Use the same pixel boundaries as square
-        // modules, while keeping the circular corners antialiased.
-        let extent = size + margin * 2;
-        let scale = output_size as f64 / extent as f64;
-        let align = |coordinate: usize| {
-            if output_size >= extent {
-                (coordinate * output_size).div_ceil(extent) as f64 / scale
-            } else {
-                coordinate as f64
-            }
-        };
-        for (x, y) in [
-            (margin, margin),
-            (margin + size - 7, margin),
-            (margin, margin + size - 7),
-        ] {
-            for (inset, side, radius) in [(0, 7, 1.5_f64), (1, 5, 1.0), (2, 3, 0.65)] {
-                let right = align(x + inset + side);
-                let bottom = align(y + inset + side);
-                let x = align(x + inset);
-                let y = align(y + inset);
-                let radius = radius.min((right - x).min(bottom - y) / 2.0);
-                contours.push(rounded_contour(
-                    &[
-                        Point { x, y },
-                        Point { x: right, y },
-                        Point {
-                            x: right,
-                            y: bottom,
-                        },
-                        Point { x, y: bottom },
-                    ],
-                    radius,
-                ));
-            }
-        }
+impl ModuleGeometry {
+    pub fn new(symbol: &Symbol, style: &Style, finders: &FinderLayout) -> Self {
+        let mut contours = module_contours(symbol, style);
+        finders.append_contours(&mut contours, style.finder_style());
         Self { contours }
     }
 
@@ -180,7 +67,7 @@ impl RoundedGeometry {
         output
     }
 
-    pub fn raster(&self, size: usize, extent: usize) -> RoundedRaster {
+    pub fn raster(&self, size: usize, extent: usize) -> ModuleRaster {
         let scale = size as f64 / extent as f64;
         let mut edges = Vec::new();
         let mut rows = vec![Vec::new(); size];
@@ -200,10 +87,7 @@ impl RoundedGeometry {
                             Segment::Line(_) => Curve::Vertical(start.x * scale),
                             Segment::Arc { center, .. } => {
                                 let radius = contour.radius;
-                                let key = (
-                                    (center.y * 100.0).round() as i32,
-                                    (radius * 100.0).round() as i32,
-                                );
+                                let key = (center.y.to_bits(), radius.to_bits());
                                 let kernel = *kernel_ids.entry(key).or_insert_with(|| {
                                     let index = kernels.len();
                                     kernels.push(CircleKernel {
@@ -261,7 +145,7 @@ impl RoundedGeometry {
             ids.dedup();
             row_kernels.push(ids);
         }
-        RoundedRaster {
+        ModuleRaster {
             edges,
             rows,
             roots: vec![0.0; kernels.len()],
@@ -297,11 +181,249 @@ fn write_point(output: &mut String, point: Point) {
     }
 }
 
-fn finder_cell(x: usize, y: usize, size: usize) -> bool {
+pub(super) struct FinderLayout {
+    near: [f64; 8],
+    far: [f64; 8],
+    pub adjusted: bool,
+}
+
+impl FinderLayout {
+    pub fn new(modules: usize, margin: usize, pixels: usize) -> Self {
+        let distance = modules - 7;
+        let extent = modules + margin * 2;
+        debug_assert!(pixels >= extent);
+        let far = margin + distance;
+        let scale = pixels as f64 / extent as f64;
+        // Scanners estimate the grid from the distance between finder centers
+        // divided by the average pitch across their seven-module rings. A
+        // pixel of rounding in the rings can shift a dense grid by a version.
+        let wrong_pitch = |bias: usize| {
+            let snap = |n: usize| (n * pixels + bias) / extent;
+            let span = snap(margin + 7) - snap(margin) + snap(far + 7) - snap(far);
+            let centers = snap(far + 2) + snap(far + 5) - snap(margin + 2) - snap(margin + 5);
+            (centers * 7).abs_diff(distance * span) > span
+        };
+        // PNG uses ceiling boundaries. Crisp-edged SVG viewers can round to nearest.
+        let adjusted = wrong_pitch(extent - 1) || wrong_pitch(extent / 2);
+        let axis = |origin: usize, width: usize| {
+            if adjusted {
+                let start = ((origin as f64 + 3.5) * scale - width as f64 / 2.0)
+                    .round()
+                    .clamp(0.0, (pixels - width) as f64) as usize;
+                std::array::from_fn(|i| (start + (i * width + 3) / 7) as f64 / scale)
+            } else {
+                std::array::from_fn(|i| ((origin + i) * pixels).div_ceil(extent) as f64 / scale)
+            }
+        };
+        // Split the nearest combined width between the near and far rings.
+        // This preserves their mean to half-pixel precision in either axis.
+        let near_width = (7 * pixels + extent / 2) / extent;
+        let sum = (14 * pixels + extent / 2) / extent;
+        Self {
+            near: axis(margin, near_width),
+            far: axis(far, sum - near_width),
+            adjusted,
+        }
+    }
+
+    fn append_contours(&self, contours: &mut Vec<Contour>, style: FinderStyle) {
+        let radii: [f64; 3] = match style {
+            FinderStyle::Square => [0.0, 0.0, 0.0],
+            FinderStyle::Soft => [1.5, 1.0, 0.65],
+            FinderStyle::Rounded => [2.75, 2.2, 1.5],
+        };
+        contours.reserve(9);
+        for (x, y) in [
+            (&self.near, &self.near),
+            (&self.far, &self.near),
+            (&self.near, &self.far),
+        ] {
+            for (inset, radius) in radii.into_iter().enumerate() {
+                let (left, right) = (x[inset], x[7 - inset]);
+                let (top, bottom) = (y[inset], y[7 - inset]);
+                contours.push(rectangle(
+                    left,
+                    top,
+                    right,
+                    bottom,
+                    radius.min((right - left).min(bottom - top) / 2.0),
+                ));
+            }
+        }
+    }
+}
+
+fn module_contours(symbol: &Symbol, style: &Style) -> Vec<Contour> {
+    let margin = style.margin as usize;
+    let module_style = style.module_style;
+    let (end_inset, side_inset, radius) = match module_style {
+        ModuleStyle::Rounded => return connected_contours(symbol, margin, MODULE_RADIUS, true),
+        ModuleStyle::RoundedBlocks => return connected_contours(symbol, margin, 0.5, false),
+        ModuleStyle::Dots => (0.03, 0.03, 0.47),
+        ModuleStyle::RoundedSquares => (0.05, 0.05, 0.24),
+        ModuleStyle::HorizontalBars | ModuleStyle::VerticalBars => (0.05, 0.15, 0.35),
+        ModuleStyle::Square => return Vec::new(),
+    };
+    let vertical = module_style == ModuleStyle::VerticalBars;
+    let single = matches!(
+        module_style,
+        ModuleStyle::Dots | ModuleStyle::RoundedSquares
+    );
+    let coord = |n| (margin + n) as f64;
+    let mut contours = Vec::new();
+    let mut modules = symbol.modules.clone();
+    // Gaps through an alignment ring can make a scanner select a nearby data
+    // module as the perspective anchor. Draw the complete 5x5 marker once.
+    for_each_alignment(symbol.version, |x, y| {
+        for row in y - 2..=y + 2 {
+            modules[row * symbol.size + x - 2..=row * symbol.size + x + 2].fill(false);
+        }
+        for inset in 0..3 {
+            contours.push(rectangle(
+                (margin + x - 2 + inset) as f64,
+                (margin + y - 2 + inset) as f64,
+                (margin + x + 3 - inset) as f64,
+                (margin + y + 3 - inset) as f64,
+                0.0,
+            ));
+        }
+    });
+    for line in 0..symbol.size {
+        let dark = |i| {
+            let (x, y) = if vertical { (line, i) } else { (i, line) };
+            !finder_cell(x, y, symbol.size) && modules[y * symbol.size + x]
+        };
+        let mut i = 0;
+        while i < symbol.size {
+            let start = i;
+            i += 1;
+            if !dark(start) {
+                continue;
+            }
+            while !single && i < symbol.size && dark(i) {
+                i += 1;
+            }
+            let along = (coord(start) + end_inset, coord(i) - end_inset);
+            let across = (coord(line) + side_inset, coord(line + 1) - side_inset);
+            let ((left, right), (top, bottom)) = if vertical {
+                (across, along)
+            } else {
+                (along, across)
+            };
+            contours.push(rectangle(left, top, right, bottom, radius));
+        }
+    }
+    contours
+}
+
+pub(super) fn finder_cell(x: usize, y: usize, size: usize) -> bool {
     (y < 7 && (x < 7 || x >= size - 7)) || (x < 7 && y >= size - 7)
 }
 
-fn rounded_contour(corners: &[Point], radius: f64) -> Contour {
+fn connected_contours(
+    symbol: &Symbol,
+    margin: usize,
+    radius: f64,
+    round_concave: bool,
+) -> Vec<Contour> {
+    let size = symbol.size;
+    let stride = size + 1;
+    // Directions E/S/W/N. Exposed module edges run with dark on the right.
+    let mut edges = vec![0_u8; stride * stride];
+    let dark = |x: isize, y: isize| {
+        x >= 0
+            && y >= 0
+            && x < size as isize
+            && y < size as isize
+            && !finder_cell(x as usize, y as usize, size)
+            && symbol.module(x as usize, y as usize)
+    };
+    for y in 0..size {
+        for x in 0..size {
+            if !dark(x as isize, y as isize) {
+                continue;
+            }
+            if !dark(x as isize, y as isize - 1) {
+                edges[y * stride + x] |= 1;
+            }
+            if !dark(x as isize + 1, y as isize) {
+                edges[y * stride + x + 1] |= 2;
+            }
+            if !dark(x as isize, y as isize + 1) {
+                edges[(y + 1) * stride + x + 1] |= 4;
+            }
+            if !dark(x as isize - 1, y as isize) {
+                edges[(y + 1) * stride + x] |= 8;
+            }
+        }
+    }
+    let mut contours = Vec::new();
+    for start in 0..edges.len() {
+        while edges[start] != 0 {
+            let initial = edges[start].trailing_zeros() as usize;
+            let mut direction = initial;
+            let mut vertex = start;
+            let mut vertices = Vec::new();
+            loop {
+                vertices.push(Point {
+                    x: (vertex % stride + margin) as f64,
+                    y: (vertex / stride + margin) as f64,
+                });
+                edges[vertex] &= !(1 << direction);
+                vertex = match direction {
+                    0 => vertex + 1,
+                    1 => vertex + stride,
+                    2 => vertex - 1,
+                    _ => vertex - stride,
+                };
+                // A right turn separates cells touching only diagonally.
+                let available = edges[vertex] | if vertex == start { 1 << initial } else { 0 };
+                let next = [
+                    (direction + 1) % 4,
+                    direction,
+                    (direction + 3) % 4,
+                    (direction + 2) % 4,
+                ]
+                .into_iter()
+                .find(|next| available & (1 << next) != 0);
+                if vertex == start && next == Some(initial) {
+                    break;
+                }
+                direction = next.expect("closed module boundary");
+            }
+            let corners = (0..vertices.len())
+                .filter_map(|i| {
+                    let before = vertices[(i + vertices.len() - 1) % vertices.len()];
+                    let point = vertices[i];
+                    let after = vertices[(i + 1) % vertices.len()];
+                    ((point.x - before.x) * (after.y - point.y)
+                        != (point.y - before.y) * (after.x - point.x))
+                        .then_some(point)
+                })
+                .collect::<Vec<_>>();
+            contours.push(rounded_contour(&corners, radius, round_concave));
+        }
+    }
+    contours
+}
+
+fn rectangle(left: f64, top: f64, right: f64, bottom: f64, radius: f64) -> Contour {
+    rounded_contour(
+        &[
+            Point { x: left, y: top },
+            Point { x: right, y: top },
+            Point {
+                x: right,
+                y: bottom,
+            },
+            Point { x: left, y: bottom },
+        ],
+        radius,
+        true,
+    )
+}
+
+fn rounded_contour(corners: &[Point], radius: f64, round_concave: bool) -> Contour {
     let mut segments = Vec::with_capacity(corners.len() * 2);
     let mut first = None;
     for i in 0..corners.len() {
@@ -317,18 +439,27 @@ fn rounded_contour(corners: &[Point], radius: f64) -> Contour {
             x: direction(after.x - point.x),
             y: direction(after.y - point.y),
         };
+        let clockwise = incoming.x * outgoing.y - incoming.y * outgoing.x > 0.0;
+        let bend = if clockwise || round_concave {
+            radius
+        } else {
+            0.0
+        };
         let entry = Point {
-            x: point.x - incoming.x * radius,
-            y: point.y - incoming.y * radius,
+            x: point.x - incoming.x * bend,
+            y: point.y - incoming.y * bend,
         };
         let exit = Point {
-            x: point.x + outgoing.x * radius,
-            y: point.y + outgoing.y * radius,
+            x: point.x + outgoing.x * bend,
+            y: point.y + outgoing.y * bend,
         };
         if first.is_none() {
             first = Some(entry);
         } else {
             segments.push(Segment::Line(entry));
+        }
+        if bend == 0.0 {
+            continue;
         }
         segments.push(Segment::Arc {
             end: exit,
@@ -336,7 +467,7 @@ fn rounded_contour(corners: &[Point], radius: f64) -> Contour {
                 x: entry.x + outgoing.x * radius,
                 y: entry.y + outgoing.y * radius,
             },
-            clockwise: incoming.x * outgoing.y - incoming.y * outgoing.x > 0.0,
+            clockwise,
         });
     }
     let start = first.expect("a module boundary has corners");
@@ -381,7 +512,7 @@ impl RasterEdge {
     }
 }
 
-pub(super) struct RoundedRaster {
+pub(super) struct ModuleRaster {
     edges: Vec<RasterEdge>,
     rows: Vec<Vec<usize>>,
     kernels: Vec<CircleKernel>,
@@ -392,7 +523,7 @@ pub(super) struct RoundedRaster {
     delta: Vec<i32>,
 }
 
-impl RoundedRaster {
+impl ModuleRaster {
     pub fn repeats_previous_row(&self, y: usize) -> bool {
         y > 0
             && self.row_kernels[y].is_empty()
@@ -483,6 +614,67 @@ mod tests {
     use super::*;
     use crate::core::{EcLevel, encode_text};
 
+    fn geometry(symbol: &Symbol, style: &Style, size: usize) -> ModuleGeometry {
+        let finders = FinderLayout::new(symbol.size, style.margin as usize, size);
+        ModuleGeometry::new(symbol, style, &finders)
+    }
+
+    fn rounded_style(margin: u32) -> Style {
+        Style {
+            module_style: ModuleStyle::Rounded,
+            margin,
+            ..Style::default()
+        }
+    }
+
+    #[test]
+    fn module_styles_control_gaps_joins_and_corners_independently_of_finders() {
+        let mut symbol = encode_text("a", EcLevel::Low).unwrap();
+        symbol.modules.fill(false);
+        for (x, y) in [(10, 10), (11, 10), (10, 11)] {
+            symbol.modules[y * symbol.size + x] = true;
+        }
+        let size = symbol.size * 40;
+        // Sample the horizontal and vertical joins of the L, then its outer and inner corners.
+        let samples = [(440, 420), (420, 440), (405, 405), (440, 440)];
+        for (module_style, expected) in [
+            (ModuleStyle::Rounded, [true, true, true, true]),
+            (ModuleStyle::RoundedBlocks, [true, true, false, false]),
+            (ModuleStyle::RoundedSquares, [false, false, true, false]),
+            (ModuleStyle::Dots, [false, false, false, false]),
+            (ModuleStyle::HorizontalBars, [true, false, false, false]),
+            (ModuleStyle::VerticalBars, [false, true, false, false]),
+        ] {
+            for finder_style in [FinderStyle::Square, FinderStyle::Rounded] {
+                let style = Style {
+                    module_style,
+                    finder_style: Some(finder_style),
+                    margin: 0,
+                    ..Style::default()
+                };
+                let mut raster = geometry(&symbol, &style, size).raster(size, symbol.size);
+                let mut row = vec![0; size];
+                let mut at = |(x, y): (usize, usize)| {
+                    raster.row(y, &mut row);
+                    row[x]
+                };
+                assert_eq!(
+                    samples.map(|point| at(point) >= 128),
+                    expected,
+                    "{module_style:?}"
+                );
+                let corner = if finder_style == FinderStyle::Square {
+                    255
+                } else {
+                    0
+                };
+                assert_eq!(at((2, 2)), corner, "outer finder corner");
+                assert_eq!(at((85, 85)), corner, "corner of the finder center");
+                assert_eq!(at((140, 140)), 255, "center of the finder");
+            }
+        }
+    }
+
     #[test]
     fn all_two_by_two_connections_preserve_module_centers() {
         for mask in 0..16 {
@@ -495,7 +687,7 @@ mod tests {
             for index in 0..4 {
                 symbol.modules[(10 + index / 2) * 21 + 10 + index % 2] = mask & (1 << index) != 0;
             }
-            let mut raster = RoundedGeometry::new(&symbol, 0, 210).raster(210, 21);
+            let mut raster = geometry(&symbol, &rounded_style(0), 210).raster(210, 21);
             let mut row = vec![0; 210];
             for y in 0..2 {
                 raster.row((10 + y) * 10 + 5, &mut row);
@@ -520,7 +712,7 @@ mod tests {
             let symbol = encode_text(&text, EcLevel::Quartile).unwrap();
             let extent = symbol.size + 8;
             for size in [extent, extent + 1, 256, 512, 1024] {
-                let mut raster = RoundedGeometry::new(&symbol, 4, size).raster(size, extent);
+                let mut raster = geometry(&symbol, &rounded_style(4), size).raster(size, extent);
                 let mut row = vec![0; size];
                 let align = |module: usize| (module * size).div_ceil(extent);
                 for (left, top) in [(4, 4), (symbol.size - 3, 4), (4, symbol.size - 3)] {
@@ -567,7 +759,7 @@ mod tests {
                 let symbol = encode_text(&text, level).unwrap();
                 let extent = symbol.size + 8;
                 let mut raster =
-                    RoundedGeometry::new(&symbol, 4, extent * 10).raster(extent * 10, extent);
+                    geometry(&symbol, &rounded_style(4), extent * 10).raster(extent * 10, extent);
                 let mut row = vec![0; extent * 10];
                 for y in 0..symbol.size {
                     raster.row((y + 4) * 10 + 5, &mut row);

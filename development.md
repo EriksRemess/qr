@@ -41,8 +41,10 @@ tests explicitly skip when the tool is unavailable.
 npm run example -- "https://example.org/custom"
 ```
 
-Writes `qr.svg`/`qr.png` and `qr-rounded.svg`/`qr-rounded.png` to
-`example/output/generic/`, with the same logo and colors in both styles.
+Writes 84 files to `example/output/generic/`, covering seven module styles,
+three finder styles, and both logo settings in SVG (512 px) and PNG (1024 px).
+The `-plain` files omit the logo. A suffix such as `-rounded-finders` indicates
+an explicit finder style that differs from the module style’s default.
 The [example](./example/generate.js) creates its own logo assets in memory.
 
 See [BENCHMARKS.md](./BENCHMARKS.md) for benchmark settings and measurements,

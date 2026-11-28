@@ -13,7 +13,8 @@ use core::{EcLevel, encode_text};
 use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
 use render::{
-    Color, DEFAULT_SIZE, ModuleStyle, Style, render_png_with_caption, render_svg, validate_size,
+    Color, DEFAULT_SIZE, FinderStyle, ModuleStyle, Style, render_png_with_caption, render_svg,
+    validate_size,
 };
 
 #[napi(object)]
@@ -27,6 +28,7 @@ pub struct PngLogoPalette {
 #[napi(object)]
 pub struct RendererOptions {
     pub module_style: Option<String>,
+    pub finder_style: Option<String>,
     pub background: Option<String>,
     pub foreground: Option<String>,
     pub margin: Option<f64>,
@@ -60,6 +62,7 @@ impl QrRenderer {
     pub fn new(options: Option<RendererOptions>) -> napi::Result<Self> {
         let options = options.unwrap_or(RendererOptions {
             module_style: None,
+            finder_style: None,
             background: None,
             foreground: None,
             margin: None,
@@ -78,8 +81,25 @@ impl QrRenderer {
             style.module_style = match value.as_str() {
                 "square" => ModuleStyle::Square,
                 "rounded" => ModuleStyle::Rounded,
-                _ => return Err(napi_error("moduleStyle must be square or rounded")),
+                "rounded-squares" => ModuleStyle::RoundedSquares,
+                "dots" => ModuleStyle::Dots,
+                "horizontal-bars" => ModuleStyle::HorizontalBars,
+                "vertical-bars" => ModuleStyle::VerticalBars,
+                "rounded-blocks" => ModuleStyle::RoundedBlocks,
+                _ => {
+                    return Err(napi_error(
+                        "moduleStyle must be square, rounded, rounded-squares, dots, horizontal-bars, vertical-bars, or rounded-blocks",
+                    ));
+                }
             };
+        }
+        if let Some(value) = options.finder_style {
+            style.finder_style = Some(match value.as_str() {
+                "square" => FinderStyle::Square,
+                "soft" => FinderStyle::Soft,
+                "rounded" => FinderStyle::Rounded,
+                _ => return Err(napi_error("finderStyle must be square, soft, or rounded")),
+            });
         }
         if let Some(value) = options.background {
             style.background = Color::parse(&value).map_err(napi_error)?;

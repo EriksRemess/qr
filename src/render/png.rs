@@ -1,5 +1,6 @@
 use super::{
-    LogoLayout, ModuleStyle, RenderError, Style, is_dark_at, rounded::RoundedGeometry,
+    LogoLayout, ModuleStyle, RenderError, Style, is_dark_at,
+    rounded::{FinderLayout, ModuleGeometry, finder_cell},
     symbol_coordinate, validate_size,
 };
 use crate::assets::PngLogo;
@@ -57,15 +58,21 @@ pub(crate) fn render_png_with_caption(
         Pixel::from_color(style.background)
     };
     let foreground = ink.over(background);
-    let mut rounded = (style.module_style == ModuleStyle::Rounded).then(|| {
-        let raster =
-            RoundedGeometry::new(symbol, style.margin as usize, size).raster(size, total_modules);
+    let finders = FinderLayout::new(symbol.size, style.margin as usize, size);
+    let mut styled = (!style.is_plain_square() || finders.adjusted).then(|| {
+        let raster = ModuleGeometry::new(symbol, style, &finders).raster(size, total_modules);
         let colors: [Pixel; 256] = std::array::from_fn(|coverage| {
             let mut source = ink;
             source.alpha = ((u16::from(source.alpha) * coverage as u16 + 127) / 255) as u8;
             source.over(background)
         });
         (raster, colors, vec![0_u8; size], vec![0_u8; size])
+    });
+    // Square data stays on integer pixel runs even when the finders need antialiasing.
+    let square_edges = (styled.is_some() && style.module_style == ModuleStyle::Square).then(|| {
+        (0..=symbol.size)
+            .map(|x| ((style.margin as usize + x) * size).div_ceil(total_modules))
+            .collect::<Vec<_>>()
     });
     let mut previous_without_logo = false;
     let mut previous_module_y = 0;
@@ -79,19 +86,31 @@ pub(crate) fn render_png_with_caption(
         let row_logo = logo
             .as_ref()
             .filter(|placement| (placement.backing_y..placement.backing_bottom).contains(&y));
-        let (rounded_row, repeated) =
-            if let Some((raster, colors, coverage, previous)) = &mut rounded {
-                let repeated = if raster.repeats_previous_row(y) {
-                    true
-                } else {
-                    std::mem::swap(coverage, previous);
-                    raster.row(y, coverage);
-                    coverage == previous
-                };
-                (Some((&colors[..], &coverage[..])), repeated)
+        let (styled_row, repeated) = if let Some((raster, colors, coverage, previous)) = &mut styled
+        {
+            let repeated = if (square_edges.is_none() || module_y == previous_module_y)
+                && raster.repeats_previous_row(y)
+            {
+                true
             } else {
-                (None, previous_module_y == module_y)
+                std::mem::swap(coverage, previous);
+                raster.row(y, coverage);
+                if let Some(edges) = &square_edges
+                    && let Some(data_y) = module_y.checked_sub(style.margin as usize)
+                    && data_y < symbol.size
+                {
+                    for (x, &[start, end]) in edges.array_windows::<2>().enumerate() {
+                        if symbol.module(x, data_y) && !finder_cell(x, data_y, symbol.size) {
+                            coverage[start..end].fill(255);
+                        }
+                    }
+                }
+                coverage == previous
             };
+            (Some((&colors[..], &coverage[..])), repeated)
+        } else {
+            (None, previous_module_y == module_y)
+        };
         let copy_previous = repeated && previous_without_logo && row_logo.is_none();
         previous_without_logo = row_logo.is_none();
         previous_module_y = module_y;
@@ -113,13 +132,13 @@ pub(crate) fn render_png_with_caption(
         };
         if let Some(logo) = row_logo {
             for (x, sample) in samples.iter_mut().enumerate() {
-                let base = match rounded_row {
+                let base = match styled_row {
                     Some((colors, coverage)) => colors[coverage[x] as usize],
                     None => square_color(symbol_coordinate(x, size, total_modules)),
                 };
                 logo.composite(x, y, base).write_sub(sample, &mut left);
             }
-        } else if let Some((colors, coverage)) = rounded_row {
+        } else if let Some((colors, coverage)) = styled_row {
             let mut last_coverage = None;
             for (sample, &value) in samples.iter_mut().zip(coverage) {
                 if last_coverage != Some(value) {

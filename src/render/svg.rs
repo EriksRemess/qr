@@ -1,4 +1,7 @@
-use super::{ModuleStyle, Style, rounded::RoundedGeometry};
+use super::{
+    ModuleStyle, Style,
+    rounded::{FinderLayout, ModuleGeometry, finder_cell},
+};
 use crate::assets::SvgLogo;
 use crate::core::Symbol;
 use std::borrow::Cow;
@@ -9,7 +12,7 @@ use std::fmt::Write;
 /// Square modules are coalesced into horizontal runs. This substantially
 /// reduces both generation time and document size compared with one element
 /// per module, while keeping every module geometrically exact.
-/// The rounded style uses the same connected contours as the PNG rasterizer.
+/// Styled modules and finders use the same contours as the PNG rasterizer.
 pub fn render_svg(symbol: &Symbol, style: &Style, size: u32, logo: Option<&SvgLogo>) -> String {
     let margin = style.margin as usize;
     let extent = symbol.size + margin * 2;
@@ -32,9 +35,21 @@ pub fn render_svg(symbol: &Symbol, style: &Style, size: u32, logo: Option<&SvgLo
         .expect("writing to a String cannot fail");
     }
 
-    let module_path = if style.module_style == ModuleStyle::Rounded {
-        RoundedGeometry::new(symbol, margin, size as usize).svg_path()
+    let square = style.module_style == ModuleStyle::Square;
+    // Below two pixels per module, snapping a finder can move its center by
+    // more than half a cell when the vector image is displayed at a larger size.
+    let finder_pixels = if (size as usize) < 2 * extent {
+        extent
     } else {
+        size as usize
+    };
+    let finders = FinderLayout::new(symbol.size, margin, finder_pixels);
+    let separate_finders = square && (!style.is_plain_square() || finders.adjusted);
+    let module_path = if !square {
+        ModuleGeometry::new(symbol, style, &finders).svg_path()
+    } else {
+        let dark =
+            |x, y| symbol.module(x, y) && !(separate_finders && finder_cell(x, y, symbol.size));
         let mut square_path = String::with_capacity(symbol.modules.len() * 2);
         let positions: Vec<_> = (0..symbol.size)
             .map(|index| (index + margin).to_string())
@@ -43,13 +58,13 @@ pub fn render_svg(symbol: &Symbol, style: &Style, size: u32, logo: Option<&SvgLo
         for (y, top) in positions.iter().enumerate() {
             let mut x = 0;
             while x < symbol.size {
-                if !symbol.module(x, y) {
+                if !dark(x, y) {
                     x += 1;
                     continue;
                 }
                 let start = x;
                 x += 1;
-                while x < symbol.size && symbol.module(x, y) {
+                while x < symbol.size && dark(x, y) {
                     x += 1;
                 }
                 let left = &positions[start];
@@ -67,19 +82,28 @@ pub fn render_svg(symbol: &Symbol, style: &Style, size: u32, logo: Option<&SvgLo
         square_path
     };
 
-    if !module_path.is_empty() {
-        write!(
-            output,
-            "<path fill=\"{}\"{}{} d=\"{module_path}\"/>",
-            style.foreground.svg_hex(),
-            opacity_attribute("fill", style.foreground.svg_opacity()),
-            if style.module_style == ModuleStyle::Rounded {
-                " shape-rendering=\"geometricPrecision\" fill-rule=\"evenodd\""
-            } else {
-                ""
-            }
-        )
-        .expect("writing to a String cannot fail");
+    let mut append_path = |path: &str, curved: bool| {
+        if !path.is_empty() {
+            write!(
+                output,
+                "<path fill=\"{}\"{}{} d=\"{path}\"/>",
+                style.foreground.svg_hex(),
+                opacity_attribute("fill", style.foreground.svg_opacity()),
+                if curved {
+                    " shape-rendering=\"geometricPrecision\" fill-rule=\"evenodd\""
+                } else {
+                    ""
+                },
+            )
+            .expect("writing to a String cannot fail");
+        }
+    };
+    append_path(&module_path, !square);
+    if separate_finders {
+        append_path(
+            &ModuleGeometry::new(symbol, style, &finders).svg_path(),
+            true,
+        );
     }
 
     if let Some(logo) = logo {

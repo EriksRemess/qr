@@ -1,7 +1,6 @@
-import { mkdir, writeFile } from "node:fs/promises";
 import { crc32, deflateSync } from "node:zlib";
 
-import { QrRenderer } from "../index.js";
+import { renderStyles } from "./render-styles.js";
 
 const text = process.argv[2] ?? "https://example.com/qr-demo";
 const outputDirectory = new URL("./output/generic/", import.meta.url);
@@ -78,20 +77,10 @@ const options = {
   foreground: "#172554ff",
   logoBackground: "#ffffff00",
   logoPadding: 0.25,
-  logoPng: createLogoPng(),
   logoScale: 0.22,
-  logoSvg,
   margin: 2,
 };
-const renderer = new QrRenderer(options);
-const rounded = new QrRenderer({ ...options, moduleStyle: "rounded" });
+const logo = { logoPng: createLogoPng(), logoSvg };
+const count = await renderStyles({ text, outputDirectory, options, logo });
 
-await mkdir(outputDirectory, { recursive: true });
-await Promise.all([
-  writeFile(new URL("qr.svg", outputDirectory), renderer.svg(text, { size: 512 }), "utf8"),
-  writeFile(new URL("qr.png", outputDirectory), renderer.png(text, { size: 1_024 })),
-  writeFile(new URL("qr-rounded.svg", outputDirectory), rounded.svg(text, { size: 512 }), "utf8"),
-  writeFile(new URL("qr-rounded.png", outputDirectory), rounded.png(text, { size: 1_024 })),
-]);
-
-console.log(`Generated square and rounded SVG/PNG examples for ${text} in example/output/generic/`);
+console.log(`Generated ${count} SVG and PNG files for ${text} in example/output/generic/`);

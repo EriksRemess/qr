@@ -1,7 +1,7 @@
 # `@eriksremess/qr`
 
 Fast PNG and SVG QR codes for Node.js, powered by Rust. Supports UTF-8 text,
-square or connected rounded modules, transparent colors, and custom logos.
+custom module shapes, finder patterns, transparent colors, and optional logos.
 
 ## Install
 
@@ -29,9 +29,29 @@ const png = qr.png("https://example.com", { size: 1024 }); // Buffer
 
 Both methods are synchronous. Create a renderer once per style and reuse it.
 
-Set `moduleStyle: "rounded"` for connected shapes with softened corners and
-rounded finder rings. Existing color and logo options work with either style.
-Use 512px or larger for dense rounded symbols and check the final scan result.
+### Module shapes and corners
+
+`moduleStyle` controls the small shapes in the code. `finderStyle` controls the
+three large corner markers. All combinations work in SVG and PNG, with or
+without a logo.
+
+| `moduleStyle` | Appearance |
+| --- | --- |
+| `"square"` | Classic edge-to-edge squares |
+| `"rounded-squares"` | Separate small squares with rounded corners |
+| `"dots"` | Separate circular dots |
+| `"horizontal-bars"` | Adjacent dark modules join across each row, with round ends |
+| `"vertical-bars"` | Adjacent dark modules join down each column, with round ends |
+| `"rounded-blocks"` | Joined blocks with round outer corners and square inside corners |
+| `"rounded"` | Connected shapes with gently rounded outer and inside corners |
+
+Choose `finderStyle: "square"` for square rings and centers, `"rounded"` for
+rounded rings with circular centers, or `"soft"` for gently rounded centers.
+For example, `new QrRenderer({ moduleStyle: "dots", finderStyle: "rounded" })`
+renders dots with rounded corner markers. Add `logoSvg` and/or `logoPng` to
+brand the same design.
+
+Use 512px or larger for dense styled symbols and check the final scan result.
 
 ## Options
 
@@ -40,7 +60,8 @@ Pass styling options to `new QrRenderer(options)`:
 | Option | Default | Values |
 | --- | --- | --- |
 | `errorCorrection` | `"medium"` | `"low"`, `"medium"`, `"quartile"`, `"high"` |
-| `moduleStyle` | `"square"` | `"square"`, `"rounded"` |
+| `moduleStyle` | `"square"` | See [module shapes](#module-shapes-and-corners) |
+| `finderStyle` | `"soft"` for `moduleStyle: "rounded"`, otherwise `"square"` | `"square"`, `"rounded"`, `"soft"` |
 | `foreground` | `"#000000"` | Hex color |
 | `background` | `"#ffffff"` | Hex color |
 | `margin` | `4` | Integer, 0–32 modules |

@@ -176,13 +176,19 @@ test("SVG output contains the configured dimensions and colors", () => {
   assert.doesNotMatch(svg, /<circle|a\.5\.5/u);
 });
 
-test("square is the default and unsupported module styles fail validation", () => {
-  const implicit = new QrRenderer();
-  const explicit = new QrRenderer({ moduleStyle: "square" });
-  assert.equal(implicit.svg("default"), explicit.svg("default"));
-  assert.deepEqual(implicit.png("default"), explicit.png("default"));
-  for (const moduleStyle of ["dots", "round", "", "Rounded"]) {
-    assert.throws(() => new QrRenderer({ moduleStyle }), /moduleStyle must be square or rounded/u);
+test("omitting finderStyle preserves the default square and soft rounded finders", () => {
+  for (const [options, moduleStyle, finderStyle] of [[{}, "square", "square"], [{ moduleStyle: "rounded" }, "rounded", "soft"]]) {
+    const implicit = new QrRenderer(options);
+    const explicit = new QrRenderer({ moduleStyle, finderStyle });
+    assert.equal(implicit.svg("default"), explicit.svg("default"));
+    assert.deepEqual(implicit.png("default"), explicit.png("default"));
+  }
+});
+
+test("unsupported module and finder styles fail validation", () => {
+  for (const value of ["round", "", "Rounded"]) {
+    assert.throws(() => new QrRenderer({ moduleStyle: value }), /moduleStyle/u);
+    assert.throws(() => new QrRenderer({ finderStyle: value }), /finderStyle/u);
   }
 });
 
@@ -417,6 +423,57 @@ test("dense rounded SVG finder patterns retain the correct scan dimension", { sk
       const svg = rasterizeSvg(renderer.svg(text, { size }));
       assert.equal(jsQR(svg.data, size, size)?.data, text, `${errorCorrection}, ${text.length} bytes, ${size}px`);
     }
+  }
+});
+
+for (const format of ["png", "svg"]) {
+  test(`dense ${format.toUpperCase()} symbols keep their scan dimension at fractional module sizes`, { skip: format === "svg" && !hasSvgRasterizer }, () => {
+    for (const [text, size, margin, errorCorrection, moduleStyle, finderStyle] of [
+      ["x".repeat(450), 512, 4, "high", "square", "square"],
+      ["https://example.com/".repeat(45), 700, 2, "quartile", "square", "square"],
+      ["https://example.com/".repeat(45), 700, 2, "quartile", "dots", "rounded"],
+      ["1234".repeat(500), 1024, 4, "low", "horizontal-bars", "soft"],
+    ]) {
+      const renderer = new QrRenderer({ margin, errorCorrection, moduleStyle, finderStyle });
+      const pixels = format === "svg" ? rasterizeSvg(renderer.svg(text, { size })) : decodeRgbaPng(renderer.png(text, { size }));
+      assert.equal(jsQR(pixels.data, size, size)?.data, text, `${moduleStyle}, ${finderStyle} finders, ${size}px`);
+    }
+  });
+
+  test(`styled ${format.toUpperCase()} symbols decode with either finder and optional logos`, { skip: format === "svg" && !hasSvgRasterizer }, () => {
+    const text = "https://example.org/menu";
+    const size = 257;
+    const logo = {
+      logoSvg: '<svg viewBox="0 0 48 20"><rect width="48" height="20" fill="#2563eb"/></svg>',
+      logoPng: createLogoPng(),
+      logoScale: 0.18,
+    };
+    for (const moduleStyle of ["square", "rounded", "rounded-squares", "dots", "horizontal-bars", "vertical-bars", "rounded-blocks"]) {
+      for (const finderStyle of ["square", "rounded"]) {
+        for (const branded of [false, true]) {
+          const renderer = new QrRenderer({ moduleStyle, finderStyle, errorCorrection: "high", ...(branded ? logo : {}) });
+          const pixels = format === "svg" ? rasterizeSvg(renderer.svg(text, { size })) : decodeRgbaPng(renderer.png(text, { size }));
+          assert.equal(jsQR(pixels.data, size, size)?.data, text, `${moduleStyle}, ${finderStyle} finders, logo ${branded}`);
+          if (branded) {
+            const center = (128 * size + 128) * 4;
+            assert.deepEqual([...pixels.data.subarray(center, center + 4)], [37, 99, 235, 255]);
+          }
+        }
+      }
+    }
+  });
+}
+
+test("small intrinsic SVGs preserve finder positions when enlarged", { skip: !hasSvgRasterizer }, () => {
+  for (const [text, size, margin, moduleStyle, finderStyle] of [
+    ["https://example.org/menu", 33, 1, "dots", "square"],
+    ["https://example.org/menu", 36, 1, "square", "rounded"],
+    ["x".repeat(450), 134, 4, "rounded-blocks", "soft"],
+  ]) {
+    const renderer = new QrRenderer({ errorCorrection: "high", moduleStyle, finderStyle, margin });
+    const original = renderer.svg(text, { size });
+    const enlarged = rasterizeSvg(`<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 ${size} ${size}">${original}</svg>`);
+    assert.equal(jsQR(enlarged.data, enlarged.width, enlarged.height)?.data, text, `${moduleStyle} at ${size}px`);
   }
 });
 

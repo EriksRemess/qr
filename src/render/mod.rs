@@ -20,6 +20,18 @@ pub enum ModuleStyle {
     #[default]
     Square,
     Rounded,
+    RoundedSquares,
+    Dots,
+    HorizontalBars,
+    VerticalBars,
+    RoundedBlocks,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FinderStyle {
+    Square,
+    Soft,
+    Rounded,
 }
 
 /// Shared pixel layout for both formats. SVG keeps vector logo geometry but
@@ -127,6 +139,7 @@ impl Color {
 #[derive(Clone, Debug)]
 pub struct Style {
     pub module_style: ModuleStyle,
+    pub finder_style: Option<FinderStyle>,
     pub foreground: Color,
     pub background: Color,
     pub margin: u32,
@@ -146,6 +159,7 @@ impl Default for Style {
     fn default() -> Self {
         Self {
             module_style: ModuleStyle::Square,
+            finder_style: None,
             foreground: Color::BLACK,
             background: Color::WHITE,
             margin: 4,
@@ -156,6 +170,19 @@ impl Default for Style {
             svg_logo_outline: None,
             svg_logo_outline_width: 0.0,
         }
+    }
+}
+
+impl Style {
+    fn finder_style(&self) -> FinderStyle {
+        self.finder_style.unwrap_or(match self.module_style {
+            ModuleStyle::Rounded => FinderStyle::Soft,
+            _ => FinderStyle::Square,
+        })
+    }
+
+    fn is_plain_square(&self) -> bool {
+        self.module_style == ModuleStyle::Square && self.finder_style() == FinderStyle::Square
     }
 }
 
