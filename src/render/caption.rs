@@ -1,7 +1,7 @@
 use super::Color;
-use ab_glyph::{Font, FontRef, Glyph, OutlineCurve, PxScale, ScaleFont, point};
+use ab_glyph::{Font, FontRef, Glyph, Outline, OutlineCurve, PxScale, ScaleFont, point};
 use std::fmt::Write;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 static FONT: LazyLock<FontRef<'static>> = LazyLock::new(|| {
     FontRef::try_from_slice(include_bytes!("../../fonts/MPLUS1p-Bold.ttf"))
@@ -122,51 +122,74 @@ impl Caption {
             );
         }
         svg.push_str("</title>");
+        // Cache only unscaled paths. The transform belongs to this caption.
+        static PATHS: [OnceLock<Option<String>>; 512] = [const { OnceLock::new() }; 512];
         for glyph in &self.glyphs {
-            let Some(outline) = FONT.outline(glyph.id) else {
-                continue;
-            };
-            let scaled = FONT.as_scaled(glyph.scale);
-            write!(
-                svg,
-                r#"<path transform="translate({} {}) scale({} {})" d=""#,
-                glyph.position.x,
-                glyph.position.y,
-                scaled.h_scale_factor(),
-                -scaled.v_scale_factor()
-            )
-            .unwrap();
-            let mut last = None;
-            for curve in outline.curves {
-                let start = match curve {
-                    OutlineCurve::Line(a, _)
-                    | OutlineCurve::Quad(a, _, _)
-                    | OutlineCurve::Cubic(a, _, _, _) => a,
+            if let Some(slot) = PATHS.get(glyph.id.0 as usize) {
+                let Some(path) = slot.get_or_init(|| {
+                    let outline = FONT.outline(glyph.id)?;
+                    let mut path = String::new();
+                    write_outline(&mut path, outline);
+                    Some(path)
+                }) else {
+                    continue;
                 };
-                if last != Some(start) {
-                    if last.is_some() {
-                        svg.push('Z');
-                    }
-                    write!(svg, "M{} {}", start.x, start.y).unwrap();
-                }
-                last = Some(match curve {
-                    OutlineCurve::Line(_, b) => {
-                        write!(svg, "L{} {}", b.x, b.y).unwrap();
-                        b
-                    }
-                    OutlineCurve::Quad(_, b, c) => {
-                        write!(svg, "Q{} {} {} {}", b.x, b.y, c.x, c.y).unwrap();
-                        c
-                    }
-                    OutlineCurve::Cubic(_, b, c, d) => {
-                        write!(svg, "C{} {} {} {} {} {}", b.x, b.y, c.x, c.y, d.x, d.y).unwrap();
-                        d
-                    }
-                });
+                start_glyph(&mut svg, glyph);
+                svg.push_str(path);
+            } else if let Some(outline) = FONT.outline(glyph.id) {
+                start_glyph(&mut svg, glyph);
+                write_outline(&mut svg, outline);
+            } else {
+                continue;
             }
-            svg.push_str("Z\"/>");
+            svg.push_str("\"/>");
         }
         svg.push_str("</g></svg>");
         svg
     }
+}
+
+fn start_glyph(svg: &mut String, glyph: &Glyph) {
+    let scaled = FONT.as_scaled(glyph.scale);
+    write!(
+        svg,
+        r#"<path transform="translate({} {}) scale({} {})" d=""#,
+        glyph.position.x,
+        glyph.position.y,
+        scaled.h_scale_factor(),
+        -scaled.v_scale_factor()
+    )
+    .unwrap();
+}
+
+fn write_outline(svg: &mut String, outline: Outline) {
+    let mut last = None;
+    for curve in outline.curves {
+        let start = match curve {
+            OutlineCurve::Line(a, _)
+            | OutlineCurve::Quad(a, _, _)
+            | OutlineCurve::Cubic(a, _, _, _) => a,
+        };
+        if last != Some(start) {
+            if last.is_some() {
+                svg.push('Z');
+            }
+            write!(svg, "M{} {}", start.x, start.y).unwrap();
+        }
+        last = Some(match curve {
+            OutlineCurve::Line(_, b) => {
+                write!(svg, "L{} {}", b.x, b.y).unwrap();
+                b
+            }
+            OutlineCurve::Quad(_, b, c) => {
+                write!(svg, "Q{} {} {} {}", b.x, b.y, c.x, c.y).unwrap();
+                c
+            }
+            OutlineCurve::Cubic(_, b, c, d) => {
+                write!(svg, "C{} {} {} {} {} {}", b.x, b.y, c.x, c.y, d.x, d.y).unwrap();
+                d
+            }
+        });
+    }
+    svg.push('Z');
 }

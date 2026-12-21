@@ -7,12 +7,16 @@ npm run bench
 ```
 
 This builds the release addon and measures the public Node.js API. Defaults are
-50 warmups per case, 2,000 SVG iterations, and 200 PNG iterations. To override:
+50 warmups per case, 2,000 SVG iterations, and 200 PNG iterations. Each case
+reuses one payload by default. Set `QR_BENCH_VARY=1` to change the URL on
+every call, including the second caption line when present. The following command
+also shortens the run.
 
 ```sh
-QR_BENCH_WARMUP=100 \
-QR_BENCH_SVG_ITERATIONS=10000 \
-QR_BENCH_PNG_ITERATIONS=500 \
+QR_BENCH_VARY=1 \
+QR_BENCH_WARMUP=15 \
+QR_BENCH_SVG_ITERATIONS=500 \
+QR_BENCH_PNG_ITERATIONS=50 \
 npm run bench
 ```
 
@@ -21,20 +25,67 @@ npm run bench
 | Format | Style | Payload | Output size |
 | --- | --- | --- | --- |
 | SVG | square | 32, 256, 1024 bytes | 512px |
-| PNG | square | 32 bytes | 256, 512, 1024px |
-| SVG | rounded | 32 bytes | 512px |
-| PNG | rounded | 32 bytes | 1024px |
+| PNG | square | 32 bytes | 256, 512, 1024, 4096px |
+| SVG | all six additional module styles | 32 bytes | 512px |
+| PNG | rounded, dots | 32 bytes | 1024px |
+| SVG and PNG | square with two caption lines | 32 bytes | 512px |
+| SVG | square with a two-line Japanese caption | 32 bytes | 512px |
+| PNG | square with logo, with and without caption | 32 bytes | 1024px |
 
-All cases use high error correction, the default four-module
-margin, and no logo. Results report operations/second, mean milliseconds per
-operation, and output bytes.
+All cases use high error correction and the default four-module margin.
+The Japanese caption exercises glyphs outside the SVG path cache. Its second
+line includes a ticket number that varies with the URL. Logo cases use the
+example's generated 384 × 160 PNG. Results report
+operations/second, mean milliseconds per operation, and the final output's
+byte count.
 
-Timing includes encoding and rendering. It excludes renderer construction,
-logo preparation, SVG viewer rendering, filesystem access, and HTTP handling.
+Timing includes encoding and rendering. It excludes input preparation, renderer
+construction, logo decoding, SVG viewer rendering, filesystem access, and HTTP handling.
 These synchronous loop averages do not measure concurrency or tail latency.
 
 Run `npm test` before measuring. Record the CPU, OS/libc, Node/Rust versions,
 build flags, and benchmark settings when comparing results.
+
+## Renderer comparison — 2026-12-21
+
+Median throughput from five runs per build, alternating order on one core of
+an AMD Ryzen 9 5950X. Both used Linux x86-64/glibc 2.44, Node 26.13.1,
+Rust 1.100.1, the release profile and the same lockfile. The expanded benchmark
+ran against the addon from `7f96eed` and the optimized addon with the changing
+inputs and iteration counts shown above.
+
+| Case | Before (ops/s) | After (ops/s) | Speedup |
+| --- | ---: | ---: | ---: |
+| SVG square 32B 512px | 23,468.3 | 26,021.9 | 1.11× |
+| SVG square 256B 512px | 4,025.9 | 4,458.1 | 1.11× |
+| SVG square 1024B 512px | 1,182.4 | 1,279.5 | 1.08× |
+| PNG square 32B 256px | 9,021.7 | 9,334.9 | 1.03× |
+| PNG square 32B 512px | 1,448.1 | 4,554.2 | 3.14× |
+| PNG square 32B 1024px | 1,285.7 | 1,488.6 | 1.16× |
+| PNG square 32B 4096px | 39.7 | 106.8 | 2.69× |
+| SVG rounded 32B 512px | 5,981.1 | 10,255.5 | 1.71× |
+| SVG dots 32B 512px | 2,547.9 | 7,609.6 | 2.99× |
+| SVG rounded-squares 32B 512px | 2,543.9 | 7,319.8 | 2.88× |
+| SVG horizontal-bars 32B 512px | 4,111.1 | 10,977.5 | 2.67× |
+| SVG vertical-bars 32B 512px | 4,184.3 | 11,053.7 | 2.64× |
+| SVG rounded-blocks 32B 512px | 6,617.0 | 10,636.6 | 1.61× |
+| PNG rounded 32B 1024px | 297.2 | 335.8 | 1.13× |
+| PNG dots 32B 1024px | 175.4 | 195.4 | 1.11× |
+| SVG square 32B 512px + caption | 4,527.4 | 14,232.2 | 3.14× |
+| SVG square 32B 512px + Japanese caption | 5,892.5 | 7,240.9 | 1.23× |
+| PNG square 32B 512px + caption | 1,526.2 | 1,738.8 | 1.14× |
+| PNG square 32B 1024px + logo | 521.3 | 682.7 | 1.31× |
+| PNG square 32B 1024px + logo + caption | 339.5 | 439.0 | 1.29× |
+
+The 512px square PNG baseline was sensitive to the workload. Running just
+that size in fresh processes with 50 warmups and 300 changing URLs gave
+4,136 vs 4,573 ops/s (1.11×), also medians of five runs. Use that comparison
+for a service that renders only 512px square PNGs.
+
+For six consecutive 4096px square PNGs, median peak Node process RSS across
+three fresh processes per build fell from 61.7 to 45.2 MiB. A separate set
+of 380 SVG and PNG outputs matched byte for byte, covering all module and
+finder styles, transparent colors, logos, captions, and size boundaries.
 
 ## Renderer comparison — 2026-11-24
 

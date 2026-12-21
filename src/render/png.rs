@@ -5,7 +5,7 @@ use super::{
 };
 use crate::assets::PngLogo;
 use crate::core::Symbol;
-use zlib_rs::{DeflateConfig, ReturnCode, Strategy, compress_bound, compress_slice, crc32::crc32};
+use zlib_rs::{Deflate, DeflateConfig, DeflateFlush, Status, Strategy, crc32::crc32};
 
 const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
@@ -38,17 +38,11 @@ pub(crate) fn render_png_with_caption(
             minimum: total_modules,
         });
     }
-    // Use RGBA for opaque and translucent output. The constant alpha lane
-    // produces long zero runs after Sub filtering for RLE compression.
-    let channels = 4;
-    let row_bytes = size
-        .checked_mul(channels)
-        .ok_or(RenderError::InvalidSize(size as u32))?;
-    let scanline_bytes = row_bytes
-        .checked_add(1)
-        .and_then(|value| value.checked_mul(height))
-        .ok_or(RenderError::InvalidSize(size as u32))?;
-    let mut filtered = vec![0_u8; scanline_bytes];
+    let mut image = ImageData::new();
+    let mut row = vec![0_u8; size * 4 + 1];
+    // Batch consecutive Up rows so long runs need fewer deflate calls.
+    let mut up = vec![0_u8; (32 * 1024).max(row.len())];
+    let mut pending = 0;
     let logo = logo.map(|logo| LogoPlacement::new(logo, style, size, total_modules));
     let ink = Pixel::from_color(style.foreground);
     // Keep hidden RGB the same as the ink so straight-RGBA resizing cannot mix in a matte.
@@ -59,14 +53,10 @@ pub(crate) fn render_png_with_caption(
     };
     let foreground = ink.over(background);
     let finders = FinderLayout::new(symbol.size, style.margin as usize, size);
+    let colors = ink.coverage_colors(background);
     let mut styled = (!style.is_plain_square() || finders.adjusted).then(|| {
         let raster = ModuleGeometry::new(symbol, style, &finders).raster(size, total_modules);
-        let colors: [Pixel; 256] = std::array::from_fn(|coverage| {
-            let mut source = ink;
-            source.alpha = ((u16::from(source.alpha) * coverage as u16 + 127) / 255) as u8;
-            source.over(background)
-        });
-        (raster, colors, vec![0_u8; size], vec![0_u8; size])
+        (raster, vec![0_u8; size], vec![0_u8; size])
     });
     // Square data stays on integer pixel runs even when the finders need antialiasing.
     let square_edges = (styled.is_some() && style.module_style == ModuleStyle::Square).then(|| {
@@ -77,17 +67,12 @@ pub(crate) fn render_png_with_caption(
     let mut previous_without_logo = false;
     let mut previous_module_y = 0;
 
-    for (y, row) in filtered
-        .chunks_exact_mut(row_bytes + 1)
-        .take(size)
-        .enumerate()
-    {
+    for y in 0..size {
         let module_y = symbol_coordinate(y, size, total_modules);
         let row_logo = logo
             .as_ref()
             .filter(|placement| (placement.backing_y..placement.backing_bottom).contains(&y));
-        let (styled_row, repeated) = if let Some((raster, colors, coverage, previous)) = &mut styled
-        {
+        let (styled_row, repeated) = if let Some((raster, coverage, previous)) = &mut styled {
             let repeated = if (square_edges.is_none() || module_y == previous_module_y)
                 && raster.repeats_previous_row(y)
             {
@@ -107,7 +92,7 @@ pub(crate) fn render_png_with_caption(
                 }
                 coverage == previous
             };
-            (Some((&colors[..], &coverage[..])), repeated)
+            (Some(&coverage[..]), repeated)
         } else {
             (None, previous_module_y == module_y)
         };
@@ -115,11 +100,18 @@ pub(crate) fn render_png_with_caption(
         previous_without_logo = row_logo.is_none();
         previous_module_y = module_y;
         if copy_previous {
-            // The buffer is zero-initialized. Up reconstructs the preceding row.
-            row[0] = 2;
+            up[pending] = 2;
+            pending += row.len();
+        }
+        if pending > 0 && (!copy_previous || pending + row.len() > up.len() || y + 1 == size) {
+            image.write(&up[..pending], DeflateFlush::NoFlush)?;
+            pending = 0;
+        }
+        if copy_previous {
             continue;
         }
 
+        row.fill(0);
         row[0] = 1;
         let samples = row[1..].as_chunks_mut::<4>().0;
         let mut left = [0_u8; 4];
@@ -130,15 +122,7 @@ pub(crate) fn render_png_with_caption(
                 background
             }
         };
-        if let Some(logo) = row_logo {
-            for (x, sample) in samples.iter_mut().enumerate() {
-                let base = match styled_row {
-                    Some((colors, coverage)) => colors[coverage[x] as usize],
-                    None => square_color(symbol_coordinate(x, size, total_modules)),
-                };
-                logo.composite(x, y, base).write_sub(sample, &mut left);
-            }
-        } else if let Some((colors, coverage)) = styled_row {
+        if let Some(coverage) = styled_row {
             let mut last_coverage = None;
             for (sample, &value) in samples.iter_mut().zip(coverage) {
                 if last_coverage != Some(value) {
@@ -155,36 +139,27 @@ pub(crate) fn render_png_with_caption(
                 }
             }
         }
+        if let Some(logo) = row_logo {
+            logo.composite_row(samples, y, |x| match styled_row {
+                Some(coverage) => colors[coverage[x] as usize],
+                None => square_color(symbol_coordinate(x, size, total_modules)),
+            });
+        }
+        image.write(&row, DeflateFlush::NoFlush)?;
     }
 
     if let Some(caption) = caption {
         let mask = caption.coverage(size);
-        let tail = &mut filtered[size * (row_bytes + 1)..];
-        for (row, alphas) in tail
-            .chunks_exact_mut(row_bytes + 1)
-            .zip(mask.chunks_exact(size))
-        {
-            row[0] = 1;
+        row[0] = 1;
+        for alphas in mask.chunks_exact(size) {
             let mut left = [0; 4];
-            for (sample, alpha) in row[1..].as_chunks_mut::<4>().0.iter_mut().zip(alphas) {
-                let mut source = ink;
-                source.alpha = ((u16::from(ink.alpha) * u16::from(*alpha) + 127) / 255) as u8;
-                source.over(background).write_sub(sample, &mut left);
+            for (sample, &alpha) in row[1..].as_chunks_mut::<4>().0.iter_mut().zip(alphas) {
+                colors[alpha as usize].write_sub(sample, &mut left);
             }
+            image.write(&row, DeflateFlush::NoFlush)?;
         }
     }
-    let mut config = DeflateConfig::best_speed();
-    config.strategy = Strategy::Rle;
-    let mut compressed = vec![0_u8; compress_bound(filtered.len())];
-    let compressed_len = {
-        let (bytes, status) = compress_slice(&mut compressed, &filtered, config);
-        if status != ReturnCode::Ok {
-            return Err(RenderError::Compression);
-        }
-        bytes.len()
-    };
-    compressed.truncate(compressed_len);
-
+    let compressed = image.finish()?;
     let mut output = Vec::with_capacity(compressed.len() + 80);
     output.extend_from_slice(SIGNATURE);
     let mut header = [0_u8; 13];
@@ -198,6 +173,52 @@ pub(crate) fn render_png_with_caption(
     Ok(output)
 }
 
+// Keep one zlib stream across all rows, including the caption. The compressed
+// buffer grows only when the encoder fills it, independently of the raw size.
+struct ImageData {
+    stream: Deflate,
+    bytes: Vec<u8>,
+}
+
+impl ImageData {
+    fn new() -> Self {
+        let mut config = DeflateConfig::best_speed();
+        config.strategy = Strategy::Rle;
+        Self {
+            stream: Deflate::new_with_config(config),
+            bytes: vec![0; 16 * 1024],
+        }
+    }
+
+    fn write(&mut self, mut input: &[u8], flush: DeflateFlush) -> Result<(), RenderError> {
+        loop {
+            let start = self.stream.total_out() as usize;
+            if start == self.bytes.len() {
+                self.bytes.resize(start * 2, 0);
+            }
+            let before = self.stream.total_in();
+            let status = self
+                .stream
+                .compress(input, &mut self.bytes[start..], flush)
+                .map_err(|_| RenderError::Compression)?;
+            let consumed = (self.stream.total_in() - before) as usize;
+            input = &input[consumed..];
+            if input.is_empty() && (flush == DeflateFlush::NoFlush || status == Status::StreamEnd) {
+                return Ok(());
+            }
+            if consumed == 0 && self.stream.total_out() as usize == start {
+                return Err(RenderError::Compression);
+            }
+        }
+    }
+
+    fn finish(mut self) -> Result<Vec<u8>, RenderError> {
+        self.write(&[], DeflateFlush::Finish)?;
+        self.bytes.truncate(self.stream.total_out() as usize);
+        Ok(self.bytes)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Pixel {
     red: u8,
@@ -207,6 +228,13 @@ struct Pixel {
 }
 
 impl Pixel {
+    fn coverage_colors(self, background: Self) -> [Self; 256] {
+        std::array::from_fn(|coverage| {
+            let alpha = ((u16::from(self.alpha) * coverage as u16 + 127) / 255) as u8;
+            Self { alpha, ..self }.over(background)
+        })
+    }
+
     fn channels(self) -> [u8; 4] {
         [self.red, self.green, self.blue, self.alpha]
     }
@@ -313,21 +341,32 @@ impl<'a> LogoPlacement<'a> {
         }
     }
 
-    fn composite(&self, x: usize, y: usize, base: Pixel) -> Pixel {
-        let base = if x >= self.backing_x
-            && x < self.backing_right
-            && y >= self.backing_y
-            && y < self.backing_bottom
-        {
-            self.background.over(base)
+    fn composite_row(&self, samples: &mut [[u8; 4]], y: usize, base: impl Fn(usize) -> Pixel) {
+        let mut left = if self.backing_x == 0 {
+            [0; 4]
         } else {
-            base
+            base(self.backing_x - 1).channels()
         };
-        if x < self.x || x >= self.x + self.width || y < self.y || y >= self.y + self.height {
-            return base;
+        let within_logo = (self.y..self.y + self.height).contains(&y);
+        for (offset, sample) in samples[self.backing_x..self.backing_right]
+            .iter_mut()
+            .enumerate()
+        {
+            let x = self.backing_x + offset;
+            let mut pixel = if self.background.alpha == 255 {
+                self.background
+            } else {
+                self.background.over(base(x))
+            };
+            if within_logo && (self.x..self.x + self.width).contains(&x) {
+                pixel = self.sample(x - self.x, y - self.y).over(pixel);
+            }
+            pixel.write_sub(sample, &mut left);
         }
-
-        self.sample(x - self.x, y - self.y).over(base)
+        // The first pixel after the backing has a different left neighbor.
+        if let Some(next) = samples.get_mut(self.backing_right) {
+            base(self.backing_right).write_sub(next, &mut left);
+        }
     }
 
     /// Bilinear filtering avoids magnifying source pixels and keeps raster
@@ -337,11 +376,12 @@ impl<'a> LogoPlacement<'a> {
     fn sample(&self, x: usize, y: usize) -> Pixel {
         let horizontal = self.x_samples[x];
         let vertical = self.y_samples[y];
+        // Weights sum to 65536. Even (255 * 255 + 255 / 2) * 65536 fits u32.
         let weights = [
-            u64::from(256 - horizontal.upper_weight) * u64::from(256 - vertical.upper_weight),
-            u64::from(horizontal.upper_weight) * u64::from(256 - vertical.upper_weight),
-            u64::from(256 - horizontal.upper_weight) * u64::from(vertical.upper_weight),
-            u64::from(horizontal.upper_weight) * u64::from(vertical.upper_weight),
+            u32::from(256 - horizontal.upper_weight) * u32::from(256 - vertical.upper_weight),
+            u32::from(horizontal.upper_weight) * u32::from(256 - vertical.upper_weight),
+            u32::from(256 - horizontal.upper_weight) * u32::from(vertical.upper_weight),
+            u32::from(horizontal.upper_weight) * u32::from(vertical.upper_weight),
         ];
         let offsets = [
             (vertical.lower * self.logo.width + horizontal.lower) * 4,
@@ -349,13 +389,13 @@ impl<'a> LogoPlacement<'a> {
             (vertical.upper * self.logo.width + horizontal.lower) * 4,
             (vertical.upper * self.logo.width + horizontal.upper) * 4,
         ];
-        let mut alpha_sum = 0_u64;
-        let mut premultiplied = [0_u64; 3];
+        let mut alpha_sum = 0_u32;
+        let mut premultiplied = [0_u32; 3];
         for (weight, offset) in weights.into_iter().zip(offsets) {
-            let alpha = u64::from(self.logo.rgba[offset + 3]);
+            let alpha = u32::from(self.logo.rgba[offset + 3]);
             alpha_sum += weight * alpha;
             for (channel, sum) in premultiplied.iter_mut().enumerate() {
-                *sum += weight * alpha * u64::from(self.logo.rgba[offset + channel]);
+                *sum += weight * alpha * u32::from(self.logo.rgba[offset + channel]);
             }
         }
         if alpha_sum == 0 {
@@ -402,6 +442,21 @@ fn pack_chunk(output: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
 mod tests {
     use super::*;
     use crate::core::{EcLevel, encode_text};
+    use zlib_rs::{InflateConfig, ReturnCode, decompress_slice};
+
+    #[test]
+    fn streamed_rows_survive_output_buffer_growth() {
+        let input: Vec<u8> = (0..100_000).map(|i| (i % 251) as u8).collect();
+        let mut image = ImageData::new();
+        for row in input.chunks(4097) {
+            image.write(row, DeflateFlush::NoFlush).unwrap();
+        }
+        let compressed = image.finish().unwrap();
+        let mut output = vec![0; input.len()];
+        let (bytes, status) = decompress_slice(&mut output, &compressed, InflateConfig::default());
+        assert_eq!(status, ReturnCode::Ok);
+        assert_eq!(bytes, input);
+    }
 
     #[test]
     fn emits_png_signature_and_required_chunks() {

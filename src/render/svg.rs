@@ -50,12 +50,8 @@ pub fn render_svg(symbol: &Symbol, style: &Style, size: u32, logo: Option<&SvgLo
     } else {
         let dark =
             |x, y| symbol.module(x, y) && !(separate_finders && finder_cell(x, y, symbol.size));
-        let mut square_path = String::with_capacity(symbol.modules.len() * 2);
-        let positions: Vec<_> = (0..symbol.size)
-            .map(|index| (index + margin).to_string())
-            .collect();
-        let lengths: Vec<_> = (0..=symbol.size).map(|length| length.to_string()).collect();
-        for (y, top) in positions.iter().enumerate() {
+        let mut square_path = String::with_capacity(symbol.modules.len() * 4);
+        for y in 0..symbol.size {
             let mut x = 0;
             while x < symbol.size {
                 if !dark(x, y) {
@@ -67,15 +63,15 @@ pub fn render_svg(symbol: &Symbol, style: &Style, size: u32, logo: Option<&SvgLo
                 while x < symbol.size && dark(x, y) {
                     x += 1;
                 }
-                let left = &positions[start];
+                let left = start + margin;
                 square_path.push('M');
-                square_path.push_str(left);
+                push_integer(&mut square_path, left);
                 square_path.push(' ');
-                square_path.push_str(top);
+                push_integer(&mut square_path, y + margin);
                 square_path.push('h');
-                square_path.push_str(&lengths[x - start]);
+                push_integer(&mut square_path, x - start);
                 square_path.push_str("v1H");
-                square_path.push_str(left);
+                push_integer(&mut square_path, left);
                 square_path.push('z');
             }
         }
@@ -112,6 +108,22 @@ pub fn render_svg(symbol: &Symbol, style: &Style, size: u32, logo: Option<&SvgLo
 
     output.push_str("</svg>");
     output
+}
+
+// Module coordinates and run lengths fit in three decimal digits.
+#[inline]
+pub(super) fn push_integer(output: &mut String, value: usize) {
+    if value >= 1000 {
+        write!(output, "{value}").unwrap();
+        return;
+    }
+    if value >= 100 {
+        output.push(char::from(b'0' + (value / 100) as u8));
+    }
+    if value >= 10 {
+        output.push(char::from(b'0' + (value / 10 % 10) as u8));
+    }
+    output.push(char::from(b'0' + (value % 10) as u8));
 }
 
 fn append_logo(output: &mut String, logo: &SvgLogo, style: &Style, extent: usize, size: u32) {

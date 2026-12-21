@@ -11,6 +11,7 @@
 | `src/render/svg.rs` | SVG output |
 | `src/render/png.rs` | Rasterization, compositing, and PNG output |
 | `src/render/rounded.rs` | Module and finder contours and scanline coverage |
+| `src/render/caption.rs` | Caption layout, SVG glyph paths and PNG glyph coverage |
 | `src/assets.rs` | PNG logo decoding |
 | `src/assets/svg.rs` | SVG logo preparation |
 
@@ -24,7 +25,9 @@ levels. It uses byte mode; numeric and alphanumeric segmentation are not support
 Version selection chooses the smallest symbol that fits the payload.
 
 Reed-Solomon error correction uses GF(256) with primitive polynomial `0x11D`.
-Data and error-correction blocks are interleaved before module placement.
+The encoder builds an 8 KiB table of divisor products on first use of each
+parity length. It borrows data blocks and interleaves them with the computed
+parity bytes before module placement.
 A separate function-module map protects finder, timing, alignment, format,
 and version patterns.
 
@@ -51,9 +54,15 @@ even-odd rule. PNG rasterizes curved contours with antialiased scanline coverage
 and draws square data modules as integer pixel runs.
 
 PNG output is non-interlaced, 8-bit RGBA with IHDR, IDAT, and IEND chunks.
-The renderer writes Sub-filtered differences at color transitions. Repeated
-scanlines outside a logo use the Up filter with an all-zero payload. Logo rows
-are composited per pixel. CRC-32 and RLE compression use `zlib-rs`.
+The renderer streams Sub-filtered rows into one `zlib-rs` RLE stream. It
+batches repeated scanlines outside a logo using the Up filter with an all-zero
+payload. Logo compositing updates the backing area and the Sub difference
+immediately to its right. The compressed data goes into a single IDAT chunk.
+
+Caption layout uses the bundled font for both formats. SVG caches unscaled
+path data for the first 512 glyph IDs and applies the current position and scale
+when writing each glyph. It writes other outlines directly into the SVG. PNG
+uses the same coverage-to-color table for glyphs and antialiased modules.
 
 Both formats composite foreground over background with source-over alpha.
 They share pixel-aligned logo placement and a rectangular backing with

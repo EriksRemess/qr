@@ -139,6 +139,27 @@ test("native PNG round-trips UTF-8 payload with square modules", () => {
   assert.equal(decodedQr.data, text);
 });
 
+test("PNG logo compositing preserves every pixel outside its backing", () => {
+  const size = 240;
+  const text = "https://example.com/qr";
+  for (const moduleStyle of ["square", "rounded"]) {
+    const options = { moduleStyle, foreground: "#1468", background: "#ffa3" };
+    const plain = new QrRenderer(options);
+    const branded = new QrRenderer({
+      ...options, logoPng: createLogoPng(), logoScale: 0.2, logoPadding: 0, logoBackground: "#e126",
+    });
+    const before = decodeRgbaPng(plain.png(text, { size })).data;
+    const after = decodeRgbaPng(branded.png(text, { size })).data;
+    assert.notDeepEqual(after, before);
+    // Restore only the centered 48 × 20 logo. Any differences outside it must be filter errors.
+    for (let y = 110; y < 130; y++) {
+      const start = (y * size + 96) * 4;
+      after.set(before.subarray(start, start + 48 * 4), start);
+    }
+    assert.deepEqual(after, before);
+  }
+});
+
 test("PNG and SVG logos are compiled once and remain independently decodable", () => {
   const text = "https://example.com/branded";
   const renderer = new QrRenderer({
@@ -1047,6 +1068,7 @@ test("the visible caption has equal space above and below, including the QR quie
     [512, 1, "rounded", ["ej.uz/dtaou"]],
     [257, 0, "square", ["example.org/gyp"]],
     [256, 4, "square", ["Rīga 日本", "example.org/menu"]],
+    [512, 4, "square", ["東京"]],
   ]) {
     const qr = new QrRenderer({ background: "#00000000", errorCorrection: "high", margin, moduleStyle });
     const text = "https://ej.uz/dtaou";

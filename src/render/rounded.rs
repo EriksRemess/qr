@@ -43,10 +43,17 @@ impl ModuleGeometry {
     }
 
     pub fn svg_path(&self) -> String {
-        let mut output = String::new();
+        let segments: usize = self.contours.iter().map(|c| c.segments.len()).sum();
+        let mut output = String::with_capacity(segments * 18);
+        let mut last_radius = None;
+        let mut arc = String::new();
         for contour in &self.contours {
             let radius = contour.radius;
-            let arc = format!("A{radius} {radius} 0 0 ");
+            if last_radius != Some(radius) {
+                arc.clear();
+                write!(arc, "A{radius} {radius} 0 0 ").unwrap();
+                last_radius = Some(radius);
+            }
             output.push('M');
             write_point(&mut output, contour.start);
             for segment in &contour.segments {
@@ -122,18 +129,14 @@ impl ModuleGeometry {
             }
         }
         let mut row_kernels = Vec::with_capacity(size);
+        let mut positions = vec![0.0; edges.len()];
         for (y, row) in rows.iter_mut().enumerate() {
-            row.sort_unstable_by(|a, b| {
-                edges[*a]
-                    .x_at(
-                        (y as f64 + 0.5).clamp(edges[*a].minimum, edges[*a].maximum),
-                        &kernels,
-                    )
-                    .total_cmp(&edges[*b].x_at(
-                        (y as f64 + 0.5).clamp(edges[*b].minimum, edges[*b].maximum),
-                        &kernels,
-                    ))
-            });
+            for &index in row.iter() {
+                let edge = &edges[index];
+                let height = (y as f64 + 0.5).clamp(edge.minimum, edge.maximum);
+                positions[index] = edge.x_at(height, &kernels);
+            }
+            row.sort_unstable_by(|a, b| positions[*a].total_cmp(&positions[*b]));
             let mut ids = row
                 .iter()
                 .filter_map(|index| match edges[*index].curve {
@@ -167,16 +170,17 @@ fn write_point(output: &mut String, point: Point) {
             output.push(' ');
         }
         let units = (value * 1_000_000.0).round() as usize;
+        super::svg::push_integer(output, units / 1_000_000);
         let mut fraction = units % 1_000_000;
         if fraction == 0 {
-            write!(output, "{}", units / 1_000_000).unwrap();
-        } else {
-            let mut digits = 6;
-            while fraction.is_multiple_of(10) {
-                fraction /= 10;
-                digits -= 1;
-            }
-            write!(output, "{}.{fraction:0digits$}", units / 1_000_000).unwrap();
+            continue;
+        }
+        output.push('.');
+        let mut place = 100_000;
+        while fraction != 0 {
+            output.push(char::from(b'0' + (fraction / place) as u8));
+            fraction %= place;
+            place /= 10;
         }
     }
 }
@@ -613,6 +617,19 @@ impl ModuleRaster {
 mod tests {
     use super::*;
     use crate::core::{EcLevel, encode_text};
+
+    #[test]
+    fn coordinates_keep_leading_fractional_zeros_and_round_to_six_places() {
+        for (x, y, expected) in [
+            (0.03, 10.50, "0.03 10.5"),
+            (123.000001, 209.9999999, "123.000001 210"),
+            (9.0, 100.0123456, "9 100.012346"),
+        ] {
+            let mut point = String::new();
+            write_point(&mut point, Point { x, y });
+            assert_eq!(point, expected);
+        }
+    }
 
     fn geometry(symbol: &Symbol, style: &Style, size: usize) -> ModuleGeometry {
         let finders = FinderLayout::new(symbol.size, style.margin as usize, size);

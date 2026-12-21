@@ -6,6 +6,7 @@
 //! matrix rather than an image-format-specific value.
 
 use std::fmt;
+use std::sync::OnceLock;
 
 /// Error-correction levels ordered by their table rows, not by strength.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -163,15 +164,15 @@ fn add_error_correction(data: &[u8], version: u8, level: EcLevel) -> Vec<u8> {
     let short_block_len = raw_codewords / block_count;
     let short_block_count = block_count - raw_codewords % block_count;
     let short_data_len = short_block_len - ecc_len;
-    let divisor = reed_solomon_divisor(ecc_len);
+    let products = reed_solomon_products(ecc_len);
 
-    let mut blocks: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(block_count);
+    let mut blocks = Vec::with_capacity(block_count);
     let mut offset = 0;
     for index in 0..block_count {
         let length = short_data_len + usize::from(index >= short_block_count);
-        let block_data = data[offset..offset + length].to_vec();
+        let block_data = &data[offset..offset + length];
         offset += length;
-        let ecc = reed_solomon_remainder(&block_data, &divisor);
+        let ecc = reed_solomon_remainder(block_data, products);
         blocks.push((block_data, ecc));
     }
     debug_assert_eq!(offset, data.len());
@@ -209,14 +210,31 @@ fn reed_solomon_divisor(degree: usize) -> Vec<u8> {
     result
 }
 
-fn reed_solomon_remainder(data: &[u8], divisor: &[u8]) -> Vec<u8> {
-    let mut result = vec![0_u8; divisor.len()];
-    for byte in data {
-        let factor = *byte ^ result[0];
-        result.rotate_left(1);
-        *result.last_mut().expect("non-empty Reed-Solomon divisor") = 0;
-        for (remainder, coefficient) in result.iter_mut().zip(divisor) {
-            *remainder ^= gf_multiply(*coefficient, factor);
+// QR uses at most 30 parity bytes per block. Zero padding lets every
+// degree use the same fixed-width shift and XOR, with a trailing zero.
+type Remainder = [u8; 32];
+type Products = [Remainder; 256];
+
+fn reed_solomon_products(degree: usize) -> &'static Products {
+    static TABLES: [OnceLock<Box<Products>>; 31] = [const { OnceLock::new() }; 31];
+    TABLES[degree].get_or_init(|| {
+        let divisor = reed_solomon_divisor(degree);
+        Box::new(std::array::from_fn(|factor| {
+            let mut row = [0; 32];
+            for (dst, &coefficient) in row.iter_mut().zip(&divisor) {
+                *dst = gf_multiply(coefficient, factor as u8);
+            }
+            row
+        }))
+    })
+}
+
+fn reed_solomon_remainder(data: &[u8], products: &Products) -> Remainder {
+    let mut result = [0; 32];
+    for &byte in data {
+        let row = &products[usize::from(byte ^ result[0])];
+        for i in 0..result.len() - 1 {
+            result[i] = result[i + 1] ^ row[i];
         }
     }
     result
